@@ -1,0 +1,200 @@
+# Automated Grocery Recognition & Billing System
+
+An end-to-end computer vision billing system that detects grocery items from images, classifies products, verifies brand text via OCR, checks for out-of-distribution/unrecognized items using a Deep SVDD one-class model, and generates itemized Excel bills.
+
+---
+
+## Table of Contents
+
+- [Overview & Architecture](#overview--architecture)
+- [Pipeline Workflow](#pipeline-workflow)
+- [Repository Structure](#repository-structure)
+- [Supported Product Classes & Pricing](#supported-product-classes--pricing)
+- [Installation & Prerequisites](#installation--prerequisites)
+- [Usage](#usage)
+  - [1. Detection, Classification & OCR Pipeline (`main.py`)](#1-detection-classification--ocr-pipeline-mainpy)
+  - [2. Integrated Billing with One-Class Verification (`bill.py`)](#2-integrated-billing-with-one-class-verification-billpy)
+  - [3. Training Models](#3-training-models)
+- [How Key Components Work](#how-key-components-work)
+
+---
+
+## Overview & Architecture
+
+The system combines four complementary stages to achieve reliable, automated checkout billing:
+
+1. **Object Detection (`YOLOv8n`)** — Locates and crops individual grocery items from a multi-item image (`detection.py`, `best.pt`).
+2. **Fine-Grained Classification (`EfficientNet-B0`)** — Classifies each cropped product across 16 product classes and selects the higher-confidence prediction between YOLO and EfficientNet-B0 (`models.py`, `classification.py`, `classifier_best.pth`).
+3. **OCR Verification (`EasyOCR`)** — Enhances and rotates crops across 10 angles (`0°`, `±30°`, `±45°`, `±60°`, `90°`, `180°`, `270°`) with CLAHE contrast normalization to extract package text and cross-check brand names (`ocr.py`).
+4. **One-Class Verification (`Deep SVDD`)** — Evaluates cropped objects against per-product one-class models (`project/models/*.pth`, e.g., `bingo.pth`) to flag potential unknown or mismatched products for manual review (`bill.py`, `one_class_classifier/occ.py`).
+
+---
+
+## Pipeline Workflow
+
+```text
+Input Image
+   │
+   ▼
+[1. YOLOv8 Object Detection]  ──► Crops bounding boxes (skips < 50×50 px)
+   │
+   ▼
+[2. EfficientNet-B0 Classifier + EasyOCR]
+   │   ├── Picks higher confidence between YOLO & EfficientNet-B0
+   │   ├── Runs multi-angle EasyOCR with CLAHE & upscaling
+   │   └── Deduplicates overlapping detections (IoU ≥ 0.7)
+   │
+   ▼
+[3. One-Class Deep SVDD Check (bill.py)]
+   │   └── Flags items matching a one-class model as "Checking Needed"
+   │
+   ▼
+[4. Output]
+   ├── Console itemized summary & Matplotlib visualizations (pipeline.py)
+   └── Formatted Excel bill: <image>_bill.xlsx (bill.py)
+```
+
+---
+
+## Repository Structure
+
+```text
+grocery-billing/
+├── model/                          # Model training, evaluation & exported weights
+│   ├── best.pt                     # Trained YOLOv8n detection weights
+│   ├── classifier_best.pth         # Trained EfficientNet-B0 classifier weights
+│   ├── classifier.onnx             # ONNX-exported classifier model
+│   ├── data.yaml                   # Dataset configuration (16 classes)
+│   ├── train_yolo.py               # YOLOv8n training & validation script
+│   ├── train_classifier.py         # EfficientNet-B0 training script
+│   ├── test_image.py               # Model evaluation script
+│   └── model_test_results.csv      # Evaluation results log
+│
+├── one_class_classifier/           # Deep SVDD one-class anomaly/product detector
+│   ├── occ.py                      # AutoEncoder pretraining + Deep SVDD training/testing
+│   └── oneclass_model.pth          # Pretrained one-class model checkpoint
+│
+└── project/                        # Main inference & billing application
+    ├── main.py                     # Runs detection + classification + OCR pipeline on cluster/
+    ├── bill.py                     # Integrated billing + one-class verification + Excel export
+    ├── config.py                   # Class loading from data.yaml & PRODUCT_PRICES table
+    ├── data.yaml                   # 16-class Roboflow dataset config
+    ├── models.py                   # YOLO & EfficientNet-B0 loaders and inference helpers
+    ├── detection.py                # YOLOv8 object detection and cropping
+    ├── classification.py           # Classifier + OCR fusion logic
+    ├── ocr.py                      # Multi-angle EasyOCR processor with CLAHE
+    ├── pipeline.py                 # Single-image pipeline orchestration & console billing
+    ├── utils.py                    # IoU-based duplicate detection removal
+    ├── visualization.py            # Bounding-box & cropped-grid Matplotlib plots
+    ├── best.pt                     # YOLOv8n weights (for project/ execution)
+    ├── classifier_best.pth         # EfficientNet-B0 weights (for project/ execution)
+    ├── models/
+    │   └── bingo.pth               # One-class Deep SVDD model used by bill.py
+    └── utils/                      # Experimental & helper scripts (counter.py, final.py, etc.)
+```
+
+---
+
+## Supported Product Classes & Pricing
+
+Defined in `project/data.yaml` (16 classes) and `project/config.py` (prices in ₹, with a fallback `DEFAULT_PRICE = 50.0`):
+
+| ID | Class Name | Configured Price (₹) |
+|----|------------|----------------------|
+| 0 | `Ariel` | 50.00 *(default)* |
+| 1 | `axe perfume` | 50.00 *(default; `axe-perfume` set to 250.00)* |
+| 2 | `cinthol-soap` | 40.00 |
+| 3 | `comfort` | 90.00 |
+| 4 | `dettol` | 80.00 |
+| 5 | `garnier-face-cream` | 180.00 |
+| 6 | `head-and-shoulder` | 120.00 |
+| 7 | `himalya-face-wash` | 120.00 |
+| 8 | `loreal` | 220.00 |
+| 9 | `maggie` | 30.00 |
+| 10 | `nivea-body-lotion` | 200.00 |
+| 11 | `ponds-cream` | 150.00 |
+| 12 | `savlon-handwash` | 75.00 |
+| 13 | `sprite` | 40.00 |
+| 14 | `wild-stone-powder` | 160.00 |
+| 15 | `wild-stone-soap` | 70.00 |
+
+> You can update `PRODUCT_PRICES` in `project/config.py` to adjust product prices.
+
+---
+
+## Installation & Prerequisites
+
+Python 3.8+ is recommended. Install the required packages:
+
+```bash
+pip install torch torchvision ultralytics easyocr opencv-python pillow numpy pandas openpyxl matplotlib seaborn scikit-learn pyyaml tqdm
+```
+
+---
+
+## Usage
+
+All inference scripts should be run from inside the `project/` directory so relative paths (`data.yaml`, `best.pt`, `classifier_best.pth`, `models/`) resolve correctly:
+
+```bash
+cd project
+```
+
+### 1. Detection, Classification & OCR Pipeline (`main.py`)
+
+1. Place input images (`.jpg`, `.jpeg`, `.png`, `.bmp`) into `project/cluster/`.
+2. Run:
+   ```bash
+   python main.py
+   ```
+3. Outputs are saved to `project/pipeline_results/`:
+   - `<image>_detection_results.png` — Original image with labeled bounding boxes
+   - `<image>_classified_objects.png` — Grid of cropped detections
+   - `<image>_object_<n>_<class>.png` — Individual cropped product images
+   - Console summary with OCR success rate and itemized bill
+
+### 2. Integrated Billing with One-Class Verification (`bill.py`)
+
+1. Place input images into `project/bill_image/`.
+2. Ensure one-class `.pth` models (e.g., `bingo.pth`) are in `project/models/`.
+3. Run:
+   ```bash
+   python bill.py
+   ```
+4. Outputs saved to `project/bill_image/`:
+   - `<image>_bill.xlsx` — Formatted Excel receipt with columns `Product Name`, `Quantity`, `Price (₹)`, `Total (₹)`, and `Checking Needed`
+   - `combined_bill_<timestamp>.xlsx` — Combined bill when multiple images are processed
+
+### 3. Training Models
+
+- **YOLOv8 Detector (`model/train_yolo.py`)**:
+  Trains `yolov8n.pt` for 150 epochs (`imgsz=640`, `batch=16`) using `model/data.yaml`.
+  ```bash
+  cd model
+  python train_yolo.py
+  ```
+- **EfficientNet-B0 Classifier (`model/train_classifier.py`)**:
+  Builds class-organized folders from YOLO labels and trains `efficientnet_b0` for 60 epochs with early stopping (`patience=12`).
+  ```bash
+  cd model
+  python train_classifier.py
+  ```
+- **One-Class Deep SVDD (`one_class_classifier/occ.py`)**:
+  Pretrains an AutoEncoder (50 epochs) and optimizes Deep SVDD (100 epochs) using positive support images in `./support_pics/` and evaluates on `./pics/`.
+  ```bash
+  cd one_class_classifier
+  python occ.py
+  ```
+
+---
+
+## How Key Components Work
+
+- **Confidence & OCR Conflict Resolution (`classification.py`, `pipeline.py`)**:
+  - Final class is chosen as `max(yolo_confidence, classifier_confidence)`.
+  - Items with `final_confidence >= 0.7` are eligible for billing.
+  - If EasyOCR detects a conflicting brand with confidence `>= 0.8`, the item is flagged/skipped in `pipeline.py` to avoid misbilling.
+- **IoU Deduplication (`utils.py`)**:
+  - `deduplicate_objects_by_iou()` sorts detections by `final_confidence` and removes overlapping boxes (`IoU >= 0.7`) sharing either the same YOLO class or final class.
+- **Multi-Angle OCR (`ocr.py`)**:
+  - Upscales small crops (`< 128px` by `2.0x`, `< 256px` by `1.5x`), applies CLAHE contrast enhancement, and evaluates 10 rotation angles, keeping the highest-confidence text reading.
