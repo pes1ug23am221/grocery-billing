@@ -10,6 +10,7 @@ An end-to-end computer vision billing system that detects grocery items from ima
 - [Pipeline Workflow](#pipeline-workflow)
 - [Repository Structure](#repository-structure)
 - [Supported Product Classes & Pricing](#supported-product-classes--pricing)
+- [Dataset](#dataset)
 - [Installation & Prerequisites](#installation--prerequisites)
 - [Usage](#usage)
   - [1. Detection, Classification & OCR Pipeline (`main.py`)](#1-detection-classification--ocr-pipeline-mainpy)
@@ -119,6 +120,17 @@ Defined in `project/data.yaml` (16 classes) and `project/config.py` (prices in â
 | 15 | `wild-stone-soap` | 70.00 |
 
 > You can update `PRODUCT_PRICES` in `project/config.py` to adjust product prices.
+
+---
+
+## Dataset
+
+The dataset images and labels are not included in this repository. The 16-class Roboflow dataset used for training can be downloaded from:
+
+- **Roboflow Universe**: https://universe.roboflow.com/df-m9ost/dataset-qwvlr-2im6q/dataset/1
+- **Workspace / Project**: `df-m9ost` / `dataset-qwvlr-2im6q` (Version 1, License: CC BY 4.0)
+
+After downloading in YOLOv8 format, update `path`, `train`, `val`, and `test` in `model/data.yaml` (and `project/data.yaml` if needed) to point to your local dataset directory.
 
 ---
 
