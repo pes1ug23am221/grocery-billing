@@ -17,6 +17,7 @@ An end-to-end computer vision billing system that detects grocery items from ima
   - [2. Integrated Billing with One-Class Verification (`bill.py`)](#2-integrated-billing-with-one-class-verification-billpy)
   - [3. Training Models](#3-training-models)
 - [How Key Components Work](#how-key-components-work)
+- [How the One-Class Classifier Eliminates Full Model Retraining](#how-the-one-class-classifier-eliminates-full-model-retraining)
 
 ---
 
@@ -210,3 +211,31 @@ cd project
   - `deduplicate_objects_by_iou()` sorts detections by `final_confidence` and removes overlapping boxes (`IoU >= 0.7`) sharing either the same YOLO class or final class.
 - **Multi-Angle OCR (`ocr.py`)**:
   - Upscales small crops (`< 128px` by `2.0x`, `< 256px` by `1.5x`), applies CLAHE contrast enhancement, and evaluates 10 rotation angles, keeping the highest-confidence text reading.
+
+---
+
+## How the One-Class Classifier Eliminates Full Model Retraining
+
+### The Problem with Standard Multi-Class Pipelines
+In a traditional closed-set setup (YOLOv8 + a 16-class EfficientNet-B0 classifier), introducing even a **single new product** (for example, `bingo`) normally forces you to:
+1. Collect and label bounding boxes for the new product alongside existing classes.
+2. Update `data.yaml` (`nc` and `names`).
+3. **Retrain both the YOLOv8 detector and the multi-class EfficientNet-B0 classifier** across all classes so the network learns the new class without forgetting old ones.
+
+### The One-Class Deep SVDD Solution (`occ.py` + `bill.py`)
+Instead of retraining `best.pt` or `classifier_best.pth` every time a new item arrives in the store, this project uses **independent, per-product Deep SVDD (`SVDDNet`) one-class models**:
+
+1. **Zero Retraining of Existing Models**:
+   - The core 16-class YOLO detector and EfficientNet-B0 classifier remain untouched.
+   - To add a new product, you only train a standalone `.pth` file (e.g., `project/models/bingo.pth`) using `one_class_classifier/occ.py`.
+
+2. **Few-Shot, Positive-Only Training (~20 Images)**:
+   - `occ.py` only requires **~20 positive images** of the new product in `./support_pics/` — no negative samples, no bounding-box annotations, and no dataset merging with the 16 existing classes.
+   - An `efficientnet_b0` backbone (with `features[:4]` frozen for few-shot stability) is first pretrained as an **AutoEncoder** (50 epochs) to initialize a 128-dimensional latent space, then fine-tuned with **Deep SVDD** (100 epochs) to cluster the product's embeddings tightly around a learned `center`.
+   - A distance threshold is automatically computed from the support set (`mean(dist) + 2 * std(dist)`).
+
+3. **Plug-and-Play Runtime Integration (`OneClassModelManager` in `bill.py`)**:
+   - At startup, `OneClassModelManager` automatically loads every `*.pth` file in `project/models/`.
+   - Each detected crop is passed through all loaded one-class models (`predict_all_models()`).
+   - Confidence is scored from the squared latent distance to the class `center` relative to `threshold` (`1 - dist / threshold` inside the hypersphere, `exp(-(dist - threshold) / threshold)` outside), flagging a match when `confidence > 0.35`.
+   - When a one-class model matches (e.g., `bingo`), `bill.py` annotates the line item as `<predicted_class> (possible product: bingo)` and sets `Checking Needed = Yes` in the exported Excel bill — enabling immediate onboarding of new products with zero downtime or full-model retraining.
